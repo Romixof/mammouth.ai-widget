@@ -21,7 +21,6 @@
 (function () {
     'use strict';
 
-    // Styles
     const style = document.createElement('style');
     style.innerHTML = `
         @keyframes mw-shimmer { 0% { left: -150%; } 100% { left: 150%; } }
@@ -337,7 +336,6 @@
     document.getElementById('mw-sidebar')?.remove();
     document.getElementById('mw-popover')?.remove();
 
-    // Widget
     const widget = document.createElement('div');
     widget.id = 'mammouth-widget';
     widget.innerHTML = `
@@ -464,7 +462,6 @@
     `;
     document.body.appendChild(widget);
 
-    // Sidebar et popover
     const sidebar = document.createElement('div');
     sidebar.id = 'mw-sidebar';
     sidebar.className = 'mw-hidden';
@@ -533,7 +530,6 @@
     `;
     document.body.appendChild(popover);
 
-    // Constantes
     const WINDOW_MS = 3 * 60 * 60 * 1000;
     const RECENT_USAGE_URL = '/api/user/recentUsage';
     const CURRENT_USAGE_URL = '/api/user/currentUsage';
@@ -592,7 +588,6 @@
     const CALIBRATION_COOLDOWN_MS = 10000;
     const SCHEMA_VERSION = 3;
 
-    // Config
     const CFG = {
         windowMs: WINDOW_MS,
         modelNamesRefreshMs: 6 * 60 * 60 * 1000,
@@ -660,7 +655,6 @@
         harvestJournalMax: 12,
     };
 
-    // Qualité d'une lecture de jauge
     function gaugeRelError(pct, rounded) {
         const p = numberOrNull(pct);
         if (p === null || !(p > 0)) return Infinity;
@@ -682,7 +676,6 @@
         return /d['’]utilisation/i.test(s) || /cliquez\s+pour\s+filtrer/i.test(s);
     }
 
-    // Modèles
 
     const GENERIC_TITLE_RE = /utilisation|quota|^total\b|usage|semaine|week|mois|month|cette\b|pool|globale|générale|generale|laboratoire|labo|consommation|conso\b|crédit|credit|fenêtre|glissante|session|réinit|reinit/i;
 
@@ -879,7 +872,6 @@
         return (m && typeof m === 'object' && !Array.isArray(m)) ? m : {};
     }
 
-    // Garde anti-lecture contaminée
     function notePoolActivity(extraMs) {
         try {
             const now = Date.now();
@@ -920,7 +912,6 @@
         console.log('[MammouthWidget] lecture pool INCOHÉRENTE avec l\u2019usage (' + pct + '% vs ' + (exp !== null ? exp.toFixed(1) : '—') + '% attendus) — ignorée (pool filtrée / jauge labo ?)');
     }
 
-    // Helpers storage
     function numberOrNull(v) {
         if (typeof v === 'number' && !isNaN(v)) return v;
         if (typeof v === 'string') { const n = parseFloat(v); if (!isNaN(n)) return n; }
@@ -965,7 +956,6 @@
     }
     function setJSON(key, v) { try { localStorage.setItem(key, JSON.stringify(v)); } catch {} }
 
-    // Pool
     const POOL = {
         _warning: null,
         _warningUntil: 0,
@@ -1113,7 +1103,6 @@
         return next;
     }
 
-    // Ledger
     const SPEND_FRESH_MS = 10 * 60 * 1000;
     const RAW_USED_FRESH_MS = 6 * 60 * 1000;
 
@@ -1203,7 +1192,6 @@
         return '✓ suivi complet';
     }
 
-    // Références DOM
     const countdownEl = document.getElementById('mw-countdown');
     const statusEl = document.getElementById('mw-status-text');
     const progressTimerEl = document.getElementById('mw-progress-timer');
@@ -1221,7 +1209,6 @@
     const settingsPanel = document.getElementById('mw-settings');
 
     let lastBadgeState = null;
-    // Badge API
     function setApiBadge(state, label) {
         if (state === lastBadgeState && state !== 'loading') return;
         lastBadgeState = state;
@@ -1251,7 +1238,6 @@
     let targetPercent = null;
     let displayedPercent = null;
 
-    // Affichage
 
     function setPercentDisplay(v) {
         const fromPool = (v && typeof v === 'object') ? v.p1 : toPercentStrict(v);
@@ -1396,7 +1382,6 @@
         const circ = parseFloat(el.getAttribute('stroke-dasharray')) || SB_CIRC;
         el.setAttribute('stroke-dashoffset', String(circ * (1 - f)));
     }
-    // Mise à jour de l'UI
     function applyUiMode() {
         const mode = getUiMode();
         document.body.classList.toggle('mw-mode-sidebar', mode === 'sidebar');
@@ -1416,7 +1401,6 @@
         return `Réinit. dans ${h}h ${mm}m`;
     }
 
-    // Simulateur de récupération
     function fmtCentsFr(c) { return (Math.round(c * 100) / 100).toFixed(2).replace('.', ',') + '¢'; }
     function fmtPctFr(v) {
         if (v == null || !Number.isFinite(v)) return '—';
@@ -1563,7 +1547,6 @@
         }
         return bestScore >= 60 ? best : null;
     }
-    // Logos et animations
 
     const MW_MODEL_CONTAINERS = ['mw-pop-models', 'mw-widget-models'];
     let _mwRenderSigs = {};
@@ -1721,7 +1704,6 @@
     function escapeHtml(s) {
         return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     }
-    // Anneaux
     function buildRings() {
         const now = Date.now();
         const reqs = getRequests();
@@ -1856,7 +1838,6 @@
         return v;
     }
 
-    // Ticks
     let _lastHeavyTs = 0;
     function updateUI(forceHeavy) {
         const now = Date.now();
@@ -1908,7 +1889,6 @@
         if (!txt && quotaModelsEl.textContent) quotaModelsEl.textContent = 'Cliquez sur Rafraîchir pour scanner';
     }
 
-    // Noms de modèles
     function beautifyModelName(raw) {
         if (raw == null) return '';
         let s = String(raw).trim().toLowerCase();
@@ -1945,7 +1925,6 @@
         return '';
     }
 
-    // Calibration
     const CALIB = {
         _s: null,
         state() {
@@ -2104,7 +2083,6 @@
         return ts && Date.now() - ts <= RAW_USED_FRESH_MS ? r : null;
     }
 
-    // Sources
     function parseUsedModels(data) {
         if (data == null || typeof data !== 'object') return null;
         const arr = Array.isArray(data.usedModels) ? data.usedModels : Array.isArray(data.models) ? data.models : null;
@@ -2122,7 +2100,6 @@
         '[aria-label="Usage du quota"]',
     ];
 
-    // Scan du DOM
     function findQuotaBar(root) {
         for (const selector of QUOTA_BAR_SELECTORS) {
             const el = root.querySelector(selector);
@@ -2423,7 +2400,6 @@
         return out;
     }
 
-    // Lecture de la page abonnement
     const SUBSCRIPTION_LEGEND_BAD_RE = /^\d+$|^\d+\s*%$|^%$|^x\d+$|^\s*·\s*$/i;
     function legendNameForButton(btn) {
         let name = '';
@@ -2735,7 +2711,6 @@
         }
         return ok;
     }
-    // Harvest par modèle
     let _popupHarvest = null;
     let _lastPopupHarvestTs = 0;
 
@@ -2816,7 +2791,6 @@
         return out;
     }
 
-    // Aide popup
     function brandFilterChips(doc) {
         const out = [];
         const seen = new Set();
@@ -3071,7 +3045,6 @@
         }
         return 'en cours';
     }
-    // Placement de la fenêtre
     function popupTargetRect(W, H, gap) {
         const g = gap == null ? 10 : gap;
 
@@ -3166,7 +3139,6 @@
         el.classList.toggle('syncing', !!POOL.isSyncing());
     }
 
-    // Tampermonkey may run this in an isolated world: hook the page's own fetch/XHR, not the sandbox's
     const PAGE = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
     const _hasFetch = typeof PAGE.fetch === 'function';
     const _origFetch = _hasFetch ? PAGE.fetch.bind(PAGE) : function () {
@@ -3174,7 +3146,6 @@
     };
     if (!_hasFetch) console.warn('[MammouthWidget] window.fetch indisponible — suivi API et mesure de coût désactivés');
 
-    // Lecture currentUsage
     let _usageRequest = null;
     let _unknownPoolRequested = false;
     function readCurrentUsage(showBadge) {
@@ -3221,7 +3192,6 @@
         return readCurrentUsage();
     }
 
-    // Noms des modèles utilisés
     let _modelNamesTs = 0;
     function fetchUsedModels(force) {
         if (!apiEnabled() || document.hidden) return;
@@ -3389,7 +3359,6 @@
         resolveOnePending();
     }
 
-    // Détection d'envoi
     function looksLikeComposer(el) {
         if (!el) return false;
         if (el.closest('#mammouth-widget, #mw-sidebar, #mw-popover')) return false;
@@ -3443,7 +3412,6 @@
         setTimeout(() => { try { onMessageSent(); } catch (e) {} }, 150);
     }, true);
 
-    // Intercepteur réseau. Mammouth génère via /api/generate (les anciens /api/message/send et /api/chat/send restent reconnus).
     const GENERATION_URL = /\/api\/(message|chat)\/send|\/api\/generate(\?|$)/i;
     PAGE.fetch = function (...args) {
         const p = _origFetch.apply(PAGE, args);
@@ -3453,7 +3421,6 @@
             url = typeof a === 'string' ? a : (a && a.url) ? a.url : String(a);
         } catch {}
         if (GENERATION_URL.test(url)) {
-            // La réponse arrive en streaming : on lit une copie jusqu'au bout, sinon la mesure partirait dès les en-têtes
             p.then((res) => res.clone().text())
                 .then(() => { try { onGenerationDone(); } catch (e) {} })
                 .catch(() => {});
@@ -3478,7 +3445,6 @@
         return _origSend.apply(this, args);
     };
 
-    // Historique 7 jours
     function recordHistory() {
         const pct = toPercentStrict(localStorage.getItem(STORAGE_KEY_QUOTA));
         if (pct === null) return;
@@ -3557,7 +3523,6 @@
         ctx.fill();
     }
 
-    // Carte consommation
     function updateConsumptionStats() {
         const reqs = getRequests();
         const totalCents = reqs.reduce((s, r) => s + (numberOrNull(r.cents) || 0), 0);
@@ -3636,7 +3601,6 @@
         };
     })();
 
-    // Drag
     (function setupDrag() {
         let dragging = false, moved = false, sx = 0, sy = 0, ox = 0, oy = 0;
 
@@ -3816,7 +3780,6 @@
         settingsObserverActive = false;
     }
 
-    // Fonctions historiques
     function notificationsEnabled() { return localStorage.getItem(STORAGE_KEY_NOTIFY) !== 'off'; }
     function sendNotification(title, body) {
         if (!notificationsEnabled()) return;
@@ -3918,7 +3881,6 @@
         handleNavigationChange();
     }
 
-    // Export et import
     const EXPORT_KEYS = [
         STORAGE_KEY_START, STORAGE_KEY_POS, STORAGE_KEY_MIN, STORAGE_KEY_QUOTA, STORAGE_KEY_MODELS,
         STORAGE_KEY_API_OK, STORAGE_KEY_API_ENABLED,
@@ -3983,7 +3945,6 @@
         window.__mwResetPos();
     };
 
-    // Boutons
     function syncApiToggle() {
         apiToggleBtn.innerText = apiEnabled() ? 'Activé' : 'Désactivé';
         apiToggleBtn.style.color = apiEnabled() ? '#2ed573' : '#ff6b6b';
@@ -4311,7 +4272,6 @@
     updateSyncIndicator();
     scheduleAutoModelRefresh('démarrage');
 
-    // Migrations
     function migrateSchema() {
         const cur = numberOrNull(localStorage.getItem(STORAGE_KEY_SCHEMA)) || 0;
         if (cur >= SCHEMA_VERSION) return false;
@@ -4378,7 +4338,6 @@
         }
     }, 2500);
 
-    // Boucles
     window.__mwTimers = window.__mwTimers || [];
     window.__mwTimers.push(setInterval(() => updateUI(false), CFG.lightTickMs));
     if (!PASSIVE) {
@@ -4428,7 +4387,6 @@
         updateUI(true);
     });
 
-    // Tests
     function buildTestSuite() {
         const cases = [];
         const t = (name, fn) => cases.push({ name, fn });
@@ -4580,7 +4538,6 @@
         scheduleAutoModelRefresh, poolFreshnessLabel, modelAutoEnabled, setModelAuto, POOL_POLL_MS,
         modelEntries, modelEntryAgeLabel, readModelMisses, HISTORY_RETENTION_MS,
     };
-    // Diagnostic
     function diagnoseQuotaDOM() {
         const out = {
             url: location.pathname,
