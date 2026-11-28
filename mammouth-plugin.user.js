@@ -1,12 +1,12 @@
 // ==UserScript==
 // @name         Mammouth AI - Quota Tracker
 // @namespace    http://tampermonkey.net/
-// @version      15.21
+// @version      15.24
 // @description  Quota Tracker mammouth.ai — quota global (pool), fenêtre glissante 3h en base TEMPS, quota par modèle.
 // @author       Romixo
 // @match        *://*.mammouth.ai/*
 // @match        *://mammouth.ai/*
-// @grant        none
+// @grant        unsafeWindow
 // @updateURL    https://raw.githubusercontent.com/Romixof/mammouth.ai-widget/main/mammouth-plugin.user.js
 // @downloadURL  https://raw.githubusercontent.com/Romixof/mammouth.ai-widget/main/mammouth-plugin.user.js
 // @license      MIT
@@ -535,9 +535,8 @@
 
     // Constantes
     const WINDOW_MS = 3 * 60 * 60 * 1000;
-    const API_URL = 'https://mammouth.ai/api/user/recentUsage';
+    const RECENT_USAGE_URL = '/api/user/recentUsage';
     const CURRENT_USAGE_URL = '/api/user/currentUsage';
-    const API_INTERVAL_MS = 5 * 60 * 1000;
     const POOL_POLL_MS = 60 * 1000;
     const RING_CIRC = 2 * Math.PI * 27;
     const DRAG_THRESHOLD = 4;
@@ -548,16 +547,13 @@
     const STORAGE_KEY_QUOTA = 'mammouth_real_quota_percent';
     const STORAGE_KEY_MODELS = 'mammouth_real_quota_models';
     const STORAGE_KEY_RETURN_URL = 'mammouth_return_url';
-    const STORAGE_KEY_API_TS = 'mammouth_api_last_sync';
     const STORAGE_KEY_API_OK = 'mammouth_api_last_ok';
     const STORAGE_KEY_API_ENABLED = 'mammouth_api_enabled';
-    const STORAGE_KEY_DOM_PERCENT = 'mammouth_dom_percent';
-    const STORAGE_KEY_DOM_PCT_PRECISE = 'mammouth_dom_percent_precise';
-    const STORAGE_KEY_LAST_AUTOCAL = 'mammouth_last_auto_calibration';
     const STORAGE_KEY_RAW_USED = 'mammouth_raw_used';
+    const STORAGE_KEY_RAW_USED_TS = 'mammouth_raw_used_cache_ts';
     const STORAGE_KEY_QUOTA_TOTAL = 'mammouth_quota_total';
-    const STORAGE_KEY_CALIBRATE_PENDING = 'mammouth_calibrate_pending';
-    const STORAGE_KEY_DOM_PERCENT_TS = 'mammouth_dom_percent_ts';
+    const STORAGE_KEY_POOL_CALIB = 'mammouth_pool_calibration';
+    const STORAGE_KEY_USAGE_PLAN = 'mammouth_usage_plan';
     const STORAGE_KEY_MINI_MODE = 'mammouth_mini_mode';
     const STORAGE_KEY_CIRCLE_MODE = 'mammouth_circle_mode';
     const STORAGE_KEY_UI_MODE = 'mammouth_ui_mode';
@@ -577,31 +573,29 @@
     const STORAGE_KEY_HISTORY = 'mammouth_quota_history';
     const STORAGE_KEY_NOTIFY = 'mammouth_notifications_enabled';
     const STORAGE_KEY_NOTIFIED = 'mammouth_notified_thresholds';
-    const STORAGE_KEY_RAW_USED_CACHE = 'mammouth_raw_used_cache';
-    const STORAGE_KEY_RAW_USED_CACHE_TS = 'mammouth_raw_used_cache_ts';
-    const STORAGE_KEY_PENDING_REQUEST = 'mammouth_pending_request';
     const STORAGE_KEY_PENDING_QUEUE = 'mammouth_pending_queue';
     const STORAGE_KEY_LEDGER_CLEARED = 'mammouth_ledger_cleared_ts';
-    const STORAGE_KEY_LAST_CALIBRATION = 'mammouth_last_calibration';
     const STORAGE_KEY_CALIB_STATE = 'mammouth_calibrator_state';
     const STORAGE_KEY_POPUP_GAUGE = 'mammouth_popup_gauge';
     const STORAGE_KEY_MODEL_QUOTA = 'mammouth_model_quota';
     const STORAGE_KEY_MODEL_MISSES = 'mammouth_model_quota_misses';
     const STORAGE_KEY_SCHEMA = 'mammouth_schema_version';
-    const STORAGE_KEY_PLAN_REFUSED = 'mammouth_plan_pool_refused';
-    const STORAGE_KEY_SOURCE_LOG = 'mammouth_source_log';
-    const STORAGE_KEY_POOL_SOURCE = 'mammouth_pool_source';
     const STORAGE_KEY_MODEL_AUTO = 'mammouth_model_auto_refresh';
+    const OBSOLETE_STORAGE_KEYS = [
+        'mammouth_dom_percent', 'mammouth_dom_percent_precise', 'mammouth_dom_percent_ts',
+        'mammouth_last_auto_calibration', 'mammouth_calibrate_pending', 'mammouth_last_calibration',
+        'mammouth_raw_used_cache', 'mammouth_plan_pool_refused', 'mammouth_api_last_sync',
+        'mammouth_source_log', 'mammouth_pool_source', 'mammouth_pending_request',
+    ];
 
     const HISTORY_RETENTION_MS = 24 * 60 * 60 * 1000;
-    const RAW_USED_CACHE_TTL_MS = 2 * 60 * 1000;
     const CALIBRATION_COOLDOWN_MS = 10000;
-    const SCHEMA_VERSION = 2;
+    const SCHEMA_VERSION = 3;
 
     // Config
     const CFG = {
         windowMs: WINDOW_MS,
-        apiIntervalMs: API_INTERVAL_MS,
+        modelNamesRefreshMs: 6 * 60 * 60 * 1000,
 
         modelTtlMs: 30 * 60 * 1000,
         modelRemoveAfterMisses: 2,
@@ -616,6 +610,12 @@
         calibMaxRetries: 3,
         calibRetryBackoffMs: 30000,
         calibMaxSpread: 1.5,
+        calibMinPct: 0.5,
+        calibPreciseStep: 0.01,
+        calibRoundedStep: 1,
+        calibMaxRelErr: 0.05,
+        calibDivergeRel: 0.15,
+        calibMaxRatio: 6,
 
         poolGuardMs: 20000,
         poolImplausibleFloor: 2.5,
@@ -632,7 +632,7 @@
         popupRelocateIdleMs: 6000,
         popupProbeStepMs: 60,
 
-        poolPollMs: 60000,
+        poolPollMs: POOL_POLL_MS,
         modelAutoMinGapMs: 180000,
         modelAutoStaleMs: 240000,
         modelAutoDelayMs: 12000,
@@ -660,44 +660,19 @@
         harvestJournalMax: 12,
     };
 
-    // Plafond par plan
-    const PLAN_POOL_CENTS = { standard: 450, expert: 1500 };
-    const PLAN_POOL_TOLERANCE = 0.12;
-    function getRefusedPlans() {
-        const r = readJSON(STORAGE_KEY_PLAN_REFUSED, []);
-        return Array.isArray(r) ? r : [];
+    // Qualité d'une lecture de jauge
+    function gaugeRelError(pct, rounded) {
+        const p = numberOrNull(pct);
+        if (p === null || !(p > 0)) return Infinity;
+        return ((rounded ? CFG.calibRoundedStep : CFG.calibPreciseStep) / 2) / p;
     }
-    function refusePlanPoolIfDivergent(newTotal) {
-        if (!(newTotal > 0)) return;
-        const list = getRefusedPlans();
-        let changed = false;
-        for (const [pl, pool] of Object.entries(PLAN_POOL_CENTS)) {
-            if (Math.abs(newTotal - pool) > pool * PLAN_POOL_TOLERANCE && !list.includes(pl)) { list.push(pl); changed = true; }
-        }
-        if (changed) localStorage.setItem(STORAGE_KEY_PLAN_REFUSED, JSON.stringify(list));
+    function gaugeReadingUsable(pct, rounded) {
+        const p = numberOrNull(pct);
+        return p !== null && p >= CFG.calibMinPct && p < 100 && gaugeRelError(p, rounded) <= CFG.calibMaxRelErr;
     }
-
-    function healTotalFromPlan(spendCents, plan) {
-        const pool = PLAN_POOL_CENTS[plan];
-        if (!pool) return null;
-        const refused = getRefusedPlans();
-        if (refused.includes(plan)) return null;
-        if (!(spendCents > 0) || spendCents >= pool) return null;
-        const total = numberOrNull(localStorage.getItem(STORAGE_KEY_QUOTA_TOTAL));
-        if (total === null || !(total > 0)) {
-
-            const pct = POOL.commit({ usedCents: spendCents, totalCents: pool, source: 'plan:' + plan });
-            console.log('[MammouthWidget] total initialisé depuis le plan ' + plan + ' (' + pool + '¢) → ' + pct + '%');
-            return pct;
-        }
-
-        if (Math.abs(total - pool) > pool * PLAN_POOL_TOLERANCE) {
-            POOL.flagTotalWarning('Total calibré (' + fmtCentsFr(total) + ') très loin du plan ' + plan
-                + ' (' + fmtCentsFr(pool) + ') — lance « Calibrer » pour réaligner.');
-            console.log('[MammouthWidget] ⚠ total ' + fmtCentsFr(total) + ' vs plan ' + plan + ' ' + fmtCentsFr(pool)
-                + ' — signalé (v14.37 écrasait silencieusement ici, ce qui cassait la calibration)');
-        }
-        return null;
+    function normalizePlan(plan) {
+        const s = plan == null ? '' : String(plan).trim().toLowerCase();
+        return s || null;
     }
     const PURE_BRAND_KEYS = new Set(['grok','claude','anthropic','xai','openai','gpt','chatgpt','google','gemini','meta','llama','deepseek','mistral','kimi','minimax','qwen','mammouth']);
     function isPureBrandKey(k) { return PURE_BRAND_KEYS.has(String(k || '').trim().toLowerCase()); }
@@ -922,19 +897,18 @@
     }
     function expectedPoolPct() {
         try {
-            const now = Date.now();
-            const cacheTs = parseInt(localStorage.getItem(STORAGE_KEY_RAW_USED_CACHE_TS) || '0', 10);
-            if (!cacheTs || now - cacheTs > 5 * 60 * 1000) return null;
-            const raw = numberOrNull(localStorage.getItem(STORAGE_KEY_RAW_USED) ?? localStorage.getItem(STORAGE_KEY_RAW_USED_CACHE));
-            const total = numberOrNull(localStorage.getItem(STORAGE_KEY_QUOTA_TOTAL));
-            if (raw === null || raw <= 0 || total === null || total <= 0) return null;
+            const rec = POOL.calibration();
+            if (!rec || !Number.isFinite(rec.err)) return null;
+            const raw = freshRawUsed();
+            const total = POOL.totalCents;
+            if (raw === null || total === null || total <= 0) return null;
             return (raw / total) * 100;
         } catch { return null; }
     }
     function poolReadingImplausible(pct) {
         const exp = expectedPoolPct();
         if (exp === null || exp < 1) return false;
-        const tol = Math.max(2.5, exp * 0.6);
+        const tol = Math.max(CFG.poolImplausibleFloor, exp * CFG.poolImplausibleRel);
         return Math.abs(pct - exp) > tol;
     }
     let _lastImplausibleLog = 0;
@@ -991,11 +965,6 @@
     }
     function setJSON(key, v) { try { localStorage.setItem(key, JSON.stringify(v)); } catch {} }
 
-    function logSourceRejection(source, reason, raw) {
-        setJSON(STORAGE_KEY_SOURCE_LOG, { ts: Date.now(), source, reason, sample: raw == null ? null : JSON.stringify(raw).slice(0, 300) });
-        console.warn('[MammouthWidget] source ' + source + ' REJETÉE : ' + reason);
-    }
-
     // Pool
     const POOL = {
         _warning: null,
@@ -1008,26 +977,78 @@
         warning() { return (this._warning && Date.now() < this._warningUntil) ? this._warning : null; },
         clearWarning() { this._warning = null; this._warningUntil = 0; },
         get usedCents() { return numberOrNull(localStorage.getItem(STORAGE_KEY_RAW_USED)); },
-        get totalCents() { return numberOrNull(localStorage.getItem(STORAGE_KEY_QUOTA_TOTAL)); },
-        get ts() { return numberOrNull(localStorage.getItem(STORAGE_KEY_API_TS)); },
+        get totalCents() {
+            const t = numberOrNull(localStorage.getItem(STORAGE_KEY_QUOTA_TOTAL));
+            return t !== null && t > 0 ? t : null;
+        },
+        get plan() { return normalizePlan(localStorage.getItem(STORAGE_KEY_USAGE_PLAN)); },
 
-        commit({ usedCents, totalCents, source } = {}) {
+        commit({ usedCents, totalCents } = {}) {
             const u = numberOrNull(usedCents);
             const t = numberOrNull(totalCents);
             if (u !== null && u >= 0) {
                 localStorage.setItem(STORAGE_KEY_RAW_USED, String(u));
-                localStorage.setItem(STORAGE_KEY_RAW_USED_CACHE, String(u));
-                localStorage.setItem(STORAGE_KEY_RAW_USED_CACHE_TS, String(Date.now()));
+                localStorage.setItem(STORAGE_KEY_RAW_USED_TS, String(Date.now()));
             }
             if (t !== null && t > 0) localStorage.setItem(STORAGE_KEY_QUOTA_TOTAL, String(t));
             const ut = POOL.usedCents, tt = POOL.totalCents;
-            if (ut === null || ut < 0 || tt === null || !(tt > 0)) return null;
-            const raw = (ut / tt) * 100;
-            const pct = Math.max(0, Math.round(raw));
+            if (ut === null || ut < 0 || tt === null) return null;
+            const pct = Math.max(0, Math.round((ut / tt) * 100));
             localStorage.setItem(STORAGE_KEY_QUOTA, String(pct));
             POOL.setBlockedFrom(ut, tt);
-            if (source) localStorage.setItem(STORAGE_KEY_POOL_SOURCE, String(source));
             return pct;
+        },
+
+        calibration() {
+            const r = readJSON(STORAGE_KEY_POOL_CALIB, null);
+            return r && typeof r === 'object' ? r : null;
+        },
+        resetTotal(why) {
+            localStorage.removeItem(STORAGE_KEY_QUOTA_TOTAL);
+            localStorage.removeItem(STORAGE_KEY_QUOTA);
+            localStorage.removeItem(STORAGE_KEY_POOL_CALIB);
+            this.blocked = false;
+            console.log('[MammouthWidget] total du pool effacé (' + why + ') — recalibration nécessaire');
+        },
+        notePlan(rawPlan) {
+            const plan = normalizePlan(rawPlan);
+            if (!plan) return false;
+            const previous = this.plan;
+            if (previous !== plan) localStorage.setItem(STORAGE_KEY_USAGE_PLAN, plan);
+            const rec = this.calibration();
+            const owner = rec && rec.plan ? rec.plan : previous;
+            if (this.totalCents !== null && owner && owner !== plan) {
+                this.resetTotal('plan ' + owner + ' → ' + plan);
+                return true;
+            }
+            if (this.totalCents !== null && !owner) setJSON(STORAGE_KEY_POOL_CALIB, Object.assign({}, rec || {}, { plan }));
+            return false;
+        },
+        proposeTotal({ usedCents, pct, rounded }) {
+            const used = numberOrNull(usedCents), p = numberOrNull(pct);
+            if (used === null || !(used > 0)) return { ok: false, why: 'usage brut inconnu' };
+            if (p === null || p < CFG.calibMinPct) return { ok: false, why: 'jauge trop basse (' + p + ' % < ' + CFG.calibMinPct + ' %)' };
+            if (!gaugeReadingUsable(p, rounded)) return { ok: false, why: 'lecture trop imprécise (' + p + ' %' + (rounded ? ' arrondi' : '') + ')' };
+            const total = used / (p / 100);
+            if (!(total > 0) || !Number.isFinite(total)) return { ok: false, why: 'total calculé invalide' };
+            const err = gaugeRelError(p, rounded);
+            const prev = this.totalCents;
+            const rec = this.calibration();
+            const prevErr = rec && Number.isFinite(rec.err) ? rec.err : Infinity;
+            if (prev !== null && Number.isFinite(prevErr)) {
+                if (total > prev * CFG.calibMaxRatio || total < prev / CFG.calibMaxRatio) {
+                    return { ok: false, why: 'total irréaliste ' + fmtCentsFr(prev) + ' → ' + fmtCentsFr(total) };
+                }
+                const gap = Math.abs(total - prev) / prev;
+                const agrees = gap <= Math.max(CFG.calibDivergeRel, 3 * (err + prevErr));
+                if (agrees && err >= prevErr) {
+                    this.commit({ usedCents: used });
+                    return { ok: true, kept: true, total: prev, err: prevErr };
+                }
+            }
+            this.commit({ usedCents: used, totalCents: total });
+            setJSON(STORAGE_KEY_POOL_CALIB, { plan: this.plan, pct: Math.round(p * 100) / 100, rounded: !!rounded, err, ts: Date.now() });
+            return { ok: true, kept: false, total, err };
         },
 
         blocked: false,
@@ -1065,27 +1086,21 @@
     function setModelAuto(on) { localStorage.setItem(STORAGE_KEY_MODEL_AUTO, on ? 'on' : 'off'); syncModelAutoButton(); }
     function setApiEnabled(on) { localStorage.setItem(STORAGE_KEY_API_ENABLED, on ? 'on' : 'off'); }
 
-    function getMiniMode() {
-        const m = localStorage.getItem(STORAGE_KEY_MINI_MODE);
-        return (m === 'used' || m === 'remaining' || m === 'time') ? m : 'time';
+    const DISPLAY_MODES = ['time', 'used', 'remaining'];
+    const DISPLAY_MODE_LABELS = { used: 'Quota consommé', remaining: 'Quota restant', time: 'Temps restant' };
+    function readDisplayMode(key) {
+        const m = localStorage.getItem(key);
+        return DISPLAY_MODES.includes(m) ? m : 'time';
     }
-    function cycleMiniMode() {
-        const order = ['time', 'used', 'remaining'];
-        const next = order[(order.indexOf(getMiniMode()) + 1) % order.length];
-        localStorage.setItem(STORAGE_KEY_MINI_MODE, next);
+    function cycleDisplayMode(key) {
+        const next = DISPLAY_MODES[(DISPLAY_MODES.indexOf(readDisplayMode(key)) + 1) % DISPLAY_MODES.length];
+        localStorage.setItem(key, next);
         return next;
     }
-
-    function getCircleMode() {
-        const m = localStorage.getItem(STORAGE_KEY_CIRCLE_MODE);
-        return (m === 'used' || m === 'remaining' || m === 'time') ? m : 'time';
-    }
-    function cycleCircleMode() {
-        const order = ['time', 'used', 'remaining'];
-        const next = order[(order.indexOf(getCircleMode()) + 1) % order.length];
-        localStorage.setItem(STORAGE_KEY_CIRCLE_MODE, next);
-        return next;
-    }
+    function getMiniMode() { return readDisplayMode(STORAGE_KEY_MINI_MODE); }
+    function cycleMiniMode() { return cycleDisplayMode(STORAGE_KEY_MINI_MODE); }
+    function getCircleMode() { return readDisplayMode(STORAGE_KEY_CIRCLE_MODE); }
+    function cycleCircleMode() { return cycleDisplayMode(STORAGE_KEY_CIRCLE_MODE); }
 
     function getUiMode() {
         const v = localStorage.getItem(STORAGE_KEY_UI_MODE);
@@ -1103,21 +1118,16 @@
     const RAW_USED_FRESH_MS = 6 * 60 * 1000;
 
     function getRequests() {
-        const now = Date.now();
-        const arr = readRequestsRaw();
-        return arr.sort((a, b) => a.ts - b.ts);
+        return readRequestsRaw().sort((a, b) => a.ts - b.ts);
     }
 
     function getRealRequests() { return getRequests().filter(r => !r.sandbox); }
     function addRequest(ts, cents, meta) {
         let c = numberOrNull(cents);
         if (c === null || c <= 0) c = 0.01;
-        try {
-            const arr = readRequestsRaw();
-            arr.push(Object.assign({ ts, cents: c, measured: c > 0.01 }, meta || {}));
-            if (arr.length > CFG.ledgerMaxEntries) arr = arr.slice(-CFG.ledgerMaxEntries);
-            writeRequestsRaw(arr);
-        } catch { writeRequestsRaw([Object.assign({ ts, cents: c }, meta || {})]); }
+        const arr = readRequestsRaw();
+        arr.push(Object.assign({ ts, cents: c, measured: c > 0.01 }, meta || {}));
+        writeRequestsRaw(arr.slice(-CFG.ledgerMaxEntries));
     }
     function updateRequestCost(ts, newCents) {
         const arr = readRequestsRaw();
@@ -1168,10 +1178,7 @@
         const spendTs = parseInt(localStorage.getItem(STORAGE_KEY_SPEND_TS) || '0', 10);
         const spend = numberOrNull(localStorage.getItem(STORAGE_KEY_SPEND_CENTS));
         if (spendTs && Date.now() - spendTs <= SPEND_FRESH_MS && spend !== null && spend > 0) return spend;
-        const rawTs = parseInt(localStorage.getItem(STORAGE_KEY_RAW_USED_CACHE_TS) || '0', 10);
-        const raw = numberOrNull(localStorage.getItem(STORAGE_KEY_RAW_USED)) ?? numberOrNull(localStorage.getItem(STORAGE_KEY_RAW_USED_CACHE));
-        if (rawTs && Date.now() - rawTs <= RAW_USED_FRESH_MS && raw !== null && raw > 0) return raw;
-        return null;
+        return freshRawUsed();
     }
 
     function computeCoverage() {
@@ -1226,7 +1233,7 @@
         apiBadgeEl.style.animation = 'mw-badge-in 0.35s ease';
     }
     function updateApiTimestamp() {
-        const ts = parseInt(localStorage.getItem(STORAGE_KEY_API_TS) || '0', 10);
+        const ts = POOL.lastPoolSyncTs();
         if (!ts) { apiTsEl.innerText = 'jamais synchronisé'; return; }
         const diff = Math.max(0, Date.now() - ts);
         const min = Math.floor(diff / 60000);
@@ -1946,9 +1953,9 @@
             return this._s;
         },
         save() { setJSON(STORAGE_KEY_CALIB_STATE, this._s); },
-        request(reason) {
+        request(reason, force) {
             const s = this.state();
-            if (s.state === 'COMMITTED' && Date.now() - s.lastRunTs < 10 * 60 * 1000) return;
+            if (!force && s.state === 'COMMITTED' && POOL.totalCents !== null && Date.now() - s.lastRunTs < 10 * 60 * 1000) return;
             s.state = 'PENDING'; s.reason = reason || 'manuel';
             s.reads = []; s.retries = 0; s.queuedTs = Date.now(); s.softSince = 0;
             this.save();
@@ -1987,64 +1994,73 @@
                 }
 
                 const ord = toPercentStrict(g.bar && g.bar.getAttribute('aria-valuenow'));
-                if (ord === null || ord <= 0.2 || ord >= 100) {
+                if (ord === null || !gaugeReadingUsable(ord, true)) {
                     this._defer('jauge pool ambiguë SANS aria-valuenow exploitable', true);
                     return null;
                 }
                 console.log('[MammouthWidget] calibration — jauge « ambiguous » persistée, reprise sur aria-valuenow(' + ord + ' %)');
                 g.precise = ord;
                 g.round = ord;
+                g.exact = false;
             } else {
 
                 const s0 = this.state();
                 if (s0.ambigSince) { s0.ambigSince = 0; this.save(); }
             }
-            if (g.precise === null || g.precise <= 0.2 || g.precise >= 100) { this._defer('jauge pool illisible (' + g.precise + ')', g.precise === null); return null; }
+            const rounded = !g.exact;
+            if (!gaugeReadingUsable(g.precise, rounded)) { this._defer('jauge pool trop basse ou illisible (' + g.precise + ' %)', true); return null; }
             if (poolReadingImplausible(g.precise)) { this._defer('lecture pool incohérente avec l\'usage', true); logImplausiblePool(g.round); return null; }
 
-            const raw = freshRawUsed();
-            if (raw === null || raw <= 0) { this._defer('usage brut inconnu'); return null; }
-            s.reads.push({ ts: Date.now(), pct: g.precise });
+            const raw = this._rawOrRefresh();
+            if (raw === null) return null;
+            s.reads.push({ ts: Date.now(), pct: g.precise, rounded });
             s.lastRunTs = Date.now();
             if (s.reads.length < CFG.calibSettleReads) { this.save(); return null; }
 
-            return this._commit(s.reads.map(r => r.pct), raw);
+            return this._commit(s.reads.map(r => r.pct), raw, s.reads.some(r => r.rounded));
+        },
+
+        _rawOrRefresh() {
+            const raw = freshRawUsed();
+            if (raw !== null) return raw;
+            readCurrentUsage();
+            this._defer('usage brut périmé — relecture de currentUsage', true);
+            return null;
         },
 
         _commitFromPopup(pg) {
             const s = this.state();
-            const pcts = pg.samples.filter(p => p > 0.2 && p < 100);
-            if (!pcts.length) { this._defer('jauge lue dans la fenêtre illisible', true); return null; }
+            const rounded = pg.rounded === true;
+            const pcts = pg.samples.filter(p => gaugeReadingUsable(p, rounded));
+            if (!pcts.length) { this._defer('jauge lue dans la fenêtre trop basse ou illisible', true); return null; }
             const mean = pcts.reduce((a, b) => a + b, 0) / pcts.length;
             if (poolReadingImplausible(mean)) { this._defer('lecture pool incohérente avec l\'usage', true); logImplausiblePool(Math.round(mean)); return null; }
-            const raw = freshRawUsed();
-            if (raw === null || raw <= 0) { this._defer('usage brut inconnu'); return null; }
+            const raw = this._rawOrRefresh();
+            if (raw === null) return null;
             s.lastRunTs = Date.now();
-            return this._commit(pcts, raw);
+            return this._commit(pcts, raw, rounded);
         },
 
-        _commit(pcts, raw) {
+        _commit(pcts, raw, rounded) {
             const s = this.state();
             const spread = Math.max(...pcts) - Math.min(...pcts);
             if (spread > CFG.calibMaxSpread) { this._defer('lectures instables (spread ' + spread.toFixed(2) + ' %)', true); return null; }
 
             const domVal = pcts.reduce((a, b) => a + b, 0) / pcts.length;
-            const prevTotal = POOL.totalCents;
-            const newTotal = raw / (domVal / 100);
-            if (!(newTotal > 0)) { this._defer('total calculé invalide'); return null; }
-            if (prevTotal != null && prevTotal > 0 && (newTotal > prevTotal * 6 || newTotal < prevTotal / 6)) {
-                this._defer('total irréaliste ' + fmtCentsFr(prevTotal) + ' → ' + fmtCentsFr(newTotal));
-                return null;
-            }
-            POOL.commit({ usedCents: raw, totalCents: newTotal, source: 'calibration' });
-            refusePlanPoolIfDivergent(newTotal);
-            localStorage.setItem(STORAGE_KEY_LAST_CALIBRATION, String(Date.now()));
+            const res = POOL.proposeTotal({ usedCents: raw, pct: domVal, rounded });
+            if (!res.ok) { this._defer(res.why); return null; }
             POOL.clearWarning();
             s.state = 'COMMITTED'; s.retries = 0; s.lastRunTs = Date.now(); s.softSince = 0;
-            s.total = newTotal; this.save();
-            console.log('[MammouthWidget] calibration VALIDÉE : total ' + fmtCentsFr(newTotal)
-                + ' (jauge ' + domVal.toFixed(2) + ' % ± ' + spread.toFixed(2) + ', usage ' + fmtCentsFr(raw) + ')');
-            return newTotal;
+            s.total = res.total; this.save();
+            if (res.kept) {
+                console.log('[MammouthWidget] calibration : lecture ' + domVal.toFixed(2) + ' % moins précise que celle déjà retenue — total conservé ('
+                    + fmtCentsFr(res.total) + ')');
+            } else {
+                console.log('[MammouthWidget] calibration VALIDÉE : total ' + fmtCentsFr(res.total)
+                    + ' (jauge ' + domVal.toFixed(2) + ' % ± ' + spread.toFixed(2) + ', usage ' + fmtCentsFr(raw)
+                    + ', précision ± ' + (res.err * 100).toFixed(2) + ' %' + (POOL.plan ? ', plan ' + POOL.plan : '') + ')');
+            }
+            return res.total;
         },
 
         _defer(why, soft) {
@@ -2063,7 +2079,7 @@
                     s.state = 'IDLE'; s.reads = []; s.retries = 0; s.softSince = 0;
                     this.save();
                     console.log('[MammouthWidget] calibration expirée après ' + Math.round(CFG.calibSoftExpireMs / 60000)
-                        + ' min d\'attente — le total reste celui du plan. Relance avec « Rafraîchir ♻️ » sur la page Réglages → Abonnement (la jauge « Quota d\'utilisation » doit y être visible, sans marque sélectionnée).');
+                        + ' min d\'attente — ' + (POOL.totalCents === null ? 'total du pool toujours inconnu' : 'le dernier total calculé est conservé') + '. Relance avec « Rafraîchir ♻️ » sur la page Réglages → Abonnement (la jauge « Quota d\'utilisation » doit y être visible, sans marque sélectionnée).');
                 }
                 return;
             }
@@ -2082,63 +2098,21 @@
     };
 
     function freshRawUsed() {
-        const r = numberOrNull(localStorage.getItem(STORAGE_KEY_RAW_USED));
-        if (r != null && r > 0) {
-            const ts = parseInt(localStorage.getItem(STORAGE_KEY_RAW_USED_CACHE_TS) || '0', 10);
-            if (ts && Date.now() - ts <= RAW_USED_FRESH_MS) return r;
-        }
-        const cTs = parseInt(localStorage.getItem(STORAGE_KEY_RAW_USED_CACHE_TS) || '0', 10);
-        const c = numberOrNull(localStorage.getItem(STORAGE_KEY_RAW_USED_CACHE));
-        if (c != null && cTs && Date.now() - cTs <= RAW_USED_FRESH_MS) return c;
-        return r != null && r > 0 ? r : null;
-    }
-    function computePercentFromRaw(rawUsedSum) {
-        return POOL.computePct(rawUsedSum, POOL.totalCents);
+        const r = POOL.usedCents;
+        if (r === null || r <= 0) return null;
+        const ts = parseInt(localStorage.getItem(STORAGE_KEY_RAW_USED_TS) || '0', 10);
+        return ts && Date.now() - ts <= RAW_USED_FRESH_MS ? r : null;
     }
 
     // Sources
-    function parseQuotaResponse(data) {
-        const result = { ok: false, reason: null, percent: null, modelsList: null, rawUsedSum: null, byBrandNames: [] };
-        if (data == null || typeof data !== 'object') { result.reason = 'réponse vide'; return result; }
-
-        const directPct = [data.percent, data.percentUsed, data.usagePercent, data.quotaPercent,
-            data.quota && data.quota.percent, data.usage && data.usage.percent]
-            .find(v => toPercent(v) !== null);
-        if (directPct !== undefined) result.percent = toPercent(directPct);
-
-        if (Array.isArray(data.byBrand)) {
-            let sum = 0, found = false;
-            const names = [];
-            for (const b of data.byBrand) {
-                const v = numberOrNull(b && (b.value != null ? b.value : b.amount));
-                if (v === null || v < 0) continue;
-                sum += v; found = true;
-                const raw = String(b && (b.brand || b.name || b.model || b.id) || '').trim();
-                if (raw) names.push(beautifyModelName(raw) || raw);
-            }
-            if (found) {
-
-                const total = numberOrNull(localStorage.getItem(STORAGE_KEY_QUOTA_TOTAL));
-                let okUnit = true;
-                if (sum > 0 && sum <= 1.001) { okUnit = false; result.reason = 'byBrand somme un RATIO (' + sum + ') — ignoré'; }
-                else if (sum > 0 && sum <= 100 && total != null && total > 20 && sum / total < 0.005) { okUnit = false; result.reason = 'byBrand somme un POURCENTAGE (' + sum + ') alors que le pool vaut ' + fmtCentsFr(total) + ' — ignoré'; }
-                if (okUnit) { result.rawUsedSum = sum; result.byBrandNames = names; }
-                else sum = 0;
-            }
-        }
-
-        const modelsArr = Array.isArray(data.usedModels) ? data.usedModels
-            : Array.isArray(data.models) ? data.models : null;
-        if (modelsArr && modelsArr.length) {
-
-            const names = modelsArr
-                .map(m => beautifyModelName(typeof m === 'string' ? m : (m && (m.name || m.model || m.id))))
-                .filter(Boolean);
-            if (names.length) result.modelsList = [...new Set(names)];
-        }
-        result.ok = true;
-        if (!result.reason) result.reason = 'ok';
-        return result;
+    function parseUsedModels(data) {
+        if (data == null || typeof data !== 'object') return null;
+        const arr = Array.isArray(data.usedModels) ? data.usedModels : Array.isArray(data.models) ? data.models : null;
+        if (!arr || !arr.length) return [];
+        const names = arr
+            .map(m => beautifyModelName(typeof m === 'string' ? m : (m && (m.name || m.model || m.id))))
+            .filter(Boolean);
+        return [...new Set(names)];
     }
 
     const QUOTA_BAR_SELECTORS = [
@@ -2321,8 +2295,8 @@
                 return;
             }
             if (detectBrandFilterActive(g.bar)) return;
-            const usable = v => v != null && v > 0.2 && v < 100;
-            const pct = [g.ambiguous ? g.round : g.precise, g.round].find(usable);
+            const preciseOk = g.exact && !g.ambiguous && gaugeReadingUsable(g.precise, false);
+            const pct = preciseOk ? g.precise : (gaugeReadingUsable(g.round, true) ? g.round : undefined);
             if (pct === undefined) {
                 if (Date.now() - (recordPopupGauge.logTs || 0) > 15000) {
                     recordPopupGauge.logTs = Date.now();
@@ -2330,9 +2304,10 @@
                 }
                 return;
             }
+            const rounded = !preciseOk;
             const prev = readJSON(STORAGE_KEY_POPUP_GAUGE, null);
-            const keep = prev && Array.isArray(prev.samples) && Date.now() - prev.ts <= 20 * 1000 ? prev.samples.slice(-5) : [];
-            setJSON(STORAGE_KEY_POPUP_GAUGE, { ts: Date.now(), samples: keep.concat(pct) });
+            const keep = prev && Array.isArray(prev.samples) && Date.now() - prev.ts <= 20 * 1000 && (prev.rounded === true) === rounded ? prev.samples.slice(-5) : [];
+            setJSON(STORAGE_KEY_POPUP_GAUGE, { ts: Date.now(), samples: keep.concat(pct), rounded });
             recordPopupGauge.sampled = Date.now();
         } catch {}
     }
@@ -2355,26 +2330,7 @@
         if (round === null && precise === null) return null;
         precise = Math.max(0, Math.min(100, precise));
         const ambiguous = precise !== null && allGaugePreciseWidths(pool).some(w => Math.abs(w - precise) <= 0.02);
-        return { round, precise, filtered: ambiguous || detectBrandFilterActive(pool), bar: pool, ambiguous };
-    }
-
-    function scanDomForPercent() {
-        const g = readPoolGauge();
-        if (!g || g.filtered) return null;
-        if (g.round === null) return null;
-        if (poolGuardActive()) return null;
-        const chk = g.precise != null ? g.precise : g.round;
-        if (poolReadingImplausible(chk)) {
-            logImplausiblePool(g.round);
-            localStorage.setItem(STORAGE_KEY_DOM_PERCENT, String(g.round));
-            localStorage.setItem(STORAGE_KEY_DOM_PCT_PRECISE, String(g.precise));
-            localStorage.setItem(STORAGE_KEY_DOM_PERCENT_TS, String(Date.now()));
-            return null;
-        }
-        localStorage.setItem(STORAGE_KEY_DOM_PERCENT, String(g.round));
-        localStorage.setItem(STORAGE_KEY_DOM_PCT_PRECISE, String(g.precise));
-        localStorage.setItem(STORAGE_KEY_DOM_PERCENT_TS, String(Date.now()));
-        return g.round;
+        return { round, precise, exact: widths.length > 0, filtered: ambiguous || detectBrandFilterActive(pool), bar: pool, ambiguous };
     }
 
     let _harvestInFlight = false;
@@ -2517,11 +2473,6 @@
             seen.add(brand.toLowerCase());
             result.segments.push({ brand, pct: pctSeg });
         }
-        for (const btn of scope.querySelectorAll('button')) {
-            if (isWidgetNode(btn)) continue;
-
-        }
-
         return result;
     }
 
@@ -2565,8 +2516,8 @@
             for (let i = 0; i < maxSteps; i++) {
                 await new Promise(r => setTimeout(r, stepMs));
                 const again = scanModelSections();
-                const grew = again.some(s => !secs.some(x => x.name === s.name));
-                if (grew) {
+                const added = again.some(s => !secs.some(x => x.name === s.name));
+                if (added) {
                     const merged = {};
                     for (const s of secs) merged[s.name] = s.pct;
                     for (const s of again) merged[s.name] = s.pct;
@@ -2591,7 +2542,7 @@
         if (storeModelPct(map, 'modal', { complete, confidence: complete ? 0.95 : 0.55 })) {
             console.log('[MammouthWidget] harvest via popup officielle (' + (complete ? 'complet' : 'partiel') + ') →',
                 secs.length, 'modèle(s):', secs.map(x => x.name + ' ' + x.pct + '%').join(', '));
-                updateSidebar();
+            updateSidebar();
         }
     }
 
@@ -2742,11 +2693,11 @@
             const complete = stillLive && scanComplete && restored && sectionSeen;
             if (Object.keys(harvested).length) {
                 storeModelPct(harvested, 'dom', { complete, confidence: covered ? 0.95 : 0.6 });
-                        updateSidebar();
+                updateSidebar();
             } else if (complete) {
 
                 storeModelPct({}, 'dom', { complete: true, confidence: 0.9 });
-                        updateSidebar();
+                updateSidebar();
             } else {
                 console.log('[MammouthWidget] harvest: scan INCOMPLET (restauré=' + restored
                     + ', section=' + sectionSeen + ') — fusion conservatrice, aucune suppression');
@@ -2784,77 +2735,6 @@
         }
         return ok;
     }
-    let _bgHarvestInFlight = false;
-    let _adviceLogTs = 0;
-    let _bgHarvestAttemptTs = 0;
-    async function backgroundHarvestIfNeeded(force) {
-        if (_bgHarvestInFlight || _harvestInFlight) return;
-        if (window.location.pathname.includes('/app/account/settings')) return;
-
-        const minGap = force ? 30 * 1000 : 5 * 60 * 1000;
-        if (Date.now() - _bgHarvestAttemptTs < minGap) return;
-        const ts = parseInt(localStorage.getItem(STORAGE_KEY_MODEL_PCT_TS) || '0', 10);
-        if (!force && ts && Date.now() - ts < 4 * 60 * 1000) return;
-        _bgHarvestAttemptTs = Date.now();
-        _bgHarvestInFlight = true;
-        if (force) console.log('[MammouthWidget] background harvest via fetch…');
-        try {
-            const candidates = [
-                '/api/user/quota', '/api/user/quotas', '/api/user/usage', '/api/user/limits',
-                '/api/user/plan', '/api/user/subscription', '/api/user/billing',
-                '/api/user/currentUsage', API_URL
-            ];
-            let found = null;
-            for (const url of candidates) {
-                try {
-                    const r = await _origFetch(url, { credentials:'include', cache:'no-store' });
-                    if (!r.ok) continue;
-                    const j = await r.json().catch(()=>null);
-                    if (!j) continue;
-                    const s = JSON.stringify(j);
-                    if (/grok|claude/i.test(s) && /percent|quota|limit|usage/i.test(s)) {
-                        console.log('[MammouthWidget] candidate', url, '→', j);
-                        const extract = (obj) => {
-                            const map = {};
-                            const walk = (o) => {
-                                if (!o || typeof o!=='object') return;
-                                if (Array.isArray(o)) { o.forEach(walk); return; }
-                                for (const [k,v] of Object.entries(o)) {
-                                    if (/^(model|name|label)$/i.test(k) && typeof v==='string' && v.trim() && !isJunkModelKey(v)) {
-                                        const pct = numberOrNull(o.percent != null ? o.percent : (o.usagePercent != null ? o.usagePercent : (o.percentage != null ? o.percentage : o.percentUsed)));
-                                        if (pct !== null && pct >= 0 && pct <= 100) map[v.trim()] = Math.round(pct);
-                                    }
-                                    walk(v);
-                                }
-                            };
-                            walk(obj);
-                            return map;
-                        };
-                        const m = extract(j);
-                        if (Object.keys(m).length) { found = m; break; }
-                    }
-                } catch {}
-            }
-            if (found && Object.keys(found).length) {
-                if (storeModelPct(found, 'fetch')) {
-                    console.log('[MammouthWidget] background harvest done (fetch, par modèle)');
-                    updateSidebar();
-                    return;
-                }
-            }
-
-            _bgHarvestInFlight = false;
-            if (harvestViaPopupWindow('auto')) return;
-
-            if (Date.now() - _lastPopupHarvestTs < 15 * 60 * 1000) return;
-            if (Date.now() - _adviceLogTs > 15 * 60 * 1000) {
-                _adviceLogTs = Date.now();
-                console.log('[MammouthWidget] background harvest: clique « Récupérer les quotas par modèle » dans le widget (petite fenêtre automatique) — ou ouvre la popup officielle du quota');
-            }
-        } catch(e) { console.warn('[MammouthWidget] background harvest err', e); }
-        finally { _bgHarvestInFlight = false; setTimeout(()=>{ _bgHarvestInFlight=false; }, 2000); }
-    }
-
     // Harvest par modèle
     let _popupHarvest = null;
     let _lastPopupHarvestTs = 0;
@@ -3234,7 +3114,7 @@
 
     function harvestViaPopupWindow(reason) {
         if (inHarvestPopup()) return false;
-        if (_harvestInFlight || _bgHarvestInFlight) return false;
+        if (_harvestInFlight) return false;
         if (_popupHarvest) return true;
         const minGap = reason === 'auto' ? 10 * 60 * 1000 : 20 * 1000;
         if (Date.now() - _lastPopupHarvestTs < minGap) return false;
@@ -3286,108 +3166,83 @@
         el.classList.toggle('syncing', !!POOL.isSyncing());
     }
 
-    let apiInFlight = false;
-
-    const _hasFetch = typeof window.fetch === 'function';
-    const _origFetch = _hasFetch ? window.fetch.bind(window) : function () {
+    // Tampermonkey may run this in an isolated world: hook the page's own fetch/XHR, not the sandbox's
+    const PAGE = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+    const _hasFetch = typeof PAGE.fetch === 'function';
+    const _origFetch = _hasFetch ? PAGE.fetch.bind(PAGE) : function () {
         return Promise.reject(new Error('fetch indisponible'));
     };
     if (!_hasFetch) console.warn('[MammouthWidget] window.fetch indisponible — suivi API et mesure de coût désactivés');
 
-    // Fetch API quota
-    function fetchQuotaFromAPI(silent) {
-        if (!apiEnabled() || apiInFlight) return;
-        apiInFlight = true;
-        if (!silent) setApiBadge('loading', 'Sync API…');
-
-        _origFetch(API_URL, { credentials: 'include', cache: 'no-store' })
+    // Lecture currentUsage
+    let _usageRequest = null;
+    let _unknownPoolRequested = false;
+    function readCurrentUsage(showBadge) {
+        if (!apiEnabled()) return Promise.resolve(null);
+        if (_usageRequest) return _usageRequest;
+        if (showBadge) setApiBadge('loading', 'Sync API…');
+        _usageRequest = _origFetch(CURRENT_USAGE_URL, { credentials: 'include', cache: 'no-store' })
             .then(r => r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)))
-            .then(data => {
-                console.log('[MammouthWidget] recentUsage →', data);
-                const parsed = parseQuotaResponse(data);
-                if (!parsed.ok) {
-                    logSourceRejection('recentUsage', parsed.reason, data);
-                    localStorage.setItem(STORAGE_KEY_API_TS, String(Date.now()));
-                    localStorage.setItem(STORAGE_KEY_API_OK, '1');
-                    setApiBadge('ok', 'API ✓ (lecture ignorée)');
-                    updateUI();
-                    return;
-                }
-                if (parsed.reason && parsed.reason !== 'ok') logSourceRejection('recentUsage', parsed.reason, null);
-
-                let pct = parsed.percent;
-                const computed = parsed.rawUsedSum !== null ? computePercentFromRaw(parsed.rawUsedSum) : null;
-                if (pct !== null && computed !== null && Math.abs(computed - pct) > Math.max(CFG.poolImplausibleFloor, computed * CFG.poolImplausibleRel)) {
-                    console.log('[MammouthWidget] percent API (' + pct + '%) incohérent avec l\'usage (' + computed + '%) → valeur calculée retenue');
-                    pct = computed;
-                }
-                POOL.commit({
-                    usedCents: parsed.rawUsedSum !== null ? parsed.rawUsedSum : POOL.usedCents,
-                    totalCents: POOL.totalCents,
-                    source: 'recentUsage',
-                });
-
-                if (parsed.modelsList && parsed.modelsList.length) {
-                    localStorage.setItem(STORAGE_KEY_MODELS, parsed.modelsList.join('  ·  '));
-                }
-                if (parsed.byBrandNames && parsed.byBrandNames.length) {
-                    setJSON(STORAGE_KEY_SOURCE_LOG, {
-                        ts: Date.now(), brands: parsed.byBrandNames,
-                        usedCents: parsed.rawUsedSum, totalCents: POOL.totalCents,
-                    });
-                }
-
-                localStorage.setItem(STORAGE_KEY_API_TS, String(Date.now()));
-                localStorage.setItem(STORAGE_KEY_API_OK, '1');
-                setApiBadge('ok', 'API ✓ synchronisé');
-                recordHistory();
-                updateUI(true);
+            .then(d => {
+                const c = numberOrNull(d && d.currentSpendCents);
+                if (c === null || c < 0) throw new Error('currentSpendCents absent');
+                applyCurrentUsage(c, d.usagePlan);
+                return c;
             })
             .catch(err => {
-                console.warn('[MammouthWidget] recentUsage échec:', err.message);
+                console.warn('[MammouthWidget] currentUsage échec:', err.message);
                 localStorage.setItem(STORAGE_KEY_API_OK, '0');
                 setApiBadge('err', 'API hors-ligne');
-                const isSettingsPage = window.location.pathname.includes('/app/account/settings');
-                if (!isSettingsPage) {
-                    const domPct = scanDomForPercent();
-                    if (domPct !== null) localStorage.setItem(STORAGE_KEY_DOM_PERCENT, String(domPct));
-                } else if (!window.__mwApiRetry) {
-                    window.__mwApiRetry = true;
-                    console.log('[MammouthWidget] Retrying API on settings page...');
-                    setTimeout(() => { window.__mwApiRetry = false; fetchQuotaFromAPI(true); }, 1500);
-                }
-                updateUI();
+                return null;
             })
-            .finally(() => { apiInFlight = false; });
+            .finally(() => { _usageRequest = null; });
+        return _usageRequest;
+    }
+    function applyCurrentUsage(spendCents, plan) {
+        const before = numberOrNull(localStorage.getItem(STORAGE_KEY_SPEND_CENTS));
+        const planChanged = POOL.notePlan(plan);
+        localStorage.setItem(STORAGE_KEY_SPEND_CENTS, String(spendCents));
+        localStorage.setItem(STORAGE_KEY_SPEND_TS, String(Date.now()));
+        localStorage.setItem(STORAGE_KEY_API_OK, '1');
+        POOL.commit({ usedCents: spendCents });
+        setApiBadge('ok', 'API ✓ synchronisé');
+        if (before !== spendCents) console.log('[MammouthWidget] currentUsage : dépense ' + fmtCentsFr(spendCents) + (POOL.plan ? ' (plan ' + POOL.plan + ')' : ''));
+        if (planChanged) CALIB.request('changement de plan', true);
+        else if (POOL.totalCents === null && !_unknownPoolRequested) { _unknownPoolRequested = true; CALIB.request('pool inconnu'); }
+        try {
+            recordHistory();
+            updateUI(true);
+            updateConsumptionStats();
+        } catch (e) { console.warn('[MammouthWidget] rafraîchissement de l’affichage échoué:', e.message); }
+    }
+    function refreshUsageIfStale(maxAgeMs) {
+        if (document.hidden) return null;
+        if (Date.now() - POOL.lastPoolSyncTs() < maxAgeMs) return null;
+        return readCurrentUsage();
+    }
+
+    // Noms des modèles utilisés
+    let _modelNamesTs = 0;
+    function fetchUsedModels(force) {
+        if (!apiEnabled() || document.hidden) return;
+        if (Object.keys(modelPctMap()).length) return;
+        if (!force && Date.now() - _modelNamesTs < CFG.modelNamesRefreshMs) return;
+        _modelNamesTs = Date.now();
+        _origFetch(RECENT_USAGE_URL, { credentials: 'include', cache: 'no-store' })
+            .then(r => r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)))
+            .then(d => {
+                const names = parseUsedModels(d);
+                if (!names || !names.length) return;
+                localStorage.setItem(STORAGE_KEY_MODELS, names.join('  ·  '));
+                updateModelsSubtitle();
+            })
+            .catch(err => console.warn('[MammouthWidget] recentUsage échec:', err.message));
     }
 
     let doneDebounce = 0;
 
     function clearPendingRequests() {
-        localStorage.removeItem(STORAGE_KEY_PENDING_REQUEST);
         localStorage.removeItem(STORAGE_KEY_PENDING_QUEUE);
-    }
-
-    function readCurrentUsage() {
-        return _origFetch(CURRENT_USAGE_URL, { credentials: 'include', cache: 'no-store' })
-            .then(r => r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)))
-            .then(d => {
-                console.log('[MammouthWidget] currentUsage →', d);
-                const c = numberOrNull(d && d.currentSpendCents);
-                if (c !== null && d && d.usagePlan) {
-                    if (healTotalFromPlan(c, String(d.usagePlan).toLowerCase()) !== null) updateUI();
-                }
-                if (c !== null) {
-
-                    localStorage.setItem(STORAGE_KEY_SPEND_CENTS, String(c));
-                    localStorage.setItem(STORAGE_KEY_SPEND_TS, String(Date.now()));
-                }
-                return c;
-            })
-            .catch(err => {
-                console.warn('[MammouthWidget] currentUsage échec:', err.message);
-                return null;
-            });
     }
 
     const MAX_PENDING = 3;
@@ -3411,12 +3266,17 @@
         else localStorage.removeItem(STORAGE_KEY_PENDING_QUEUE);
         return removed;
     }
-    function clearPendingQueue() { localStorage.removeItem(STORAGE_KEY_PENDING_QUEUE); }
+    function savePending(entry) {
+        const q = getPendingQueue();
+        const i = q.findIndex(e => e.ts === entry.ts);
+        if (i === -1) return;
+        q[i] = entry;
+        setJSON(STORAGE_KEY_PENDING_QUEUE, q);
+    }
 
     function onMessageSent() {
         const now = Date.now();
         const before = numberOrNull(localStorage.getItem(STORAGE_KEY_SPEND_CENTS));
-        if (before === null) {  }
         if (!getSessionStart()) setSessionStart(now);
 
         addRequest(now, 0.01, { measured: false });
@@ -3447,16 +3307,15 @@
             setTimeout(() => resolveOnePending(), 0);
             return;
         }
+        savePending(p);
         _resolving = true;
         const guard = setTimeout(() => { _resolving = false; }, CFG.resolveTimeoutMs);
         readCurrentUsage().then(after => {
             clearTimeout(guard);
             _resolving = false;
             if (after === null) { setTimeout(() => resolveOnePending(), 6000); return; }
-            localStorage.setItem(STORAGE_KEY_SPEND_CENTS, String(after));
             let measured = false;
             if (p.before !== null && p.before !== undefined) {
-
                 const cost = Math.round((after - p.before) * 10000) / 10000;
                 if (cost > 0) {
                     updateRequestCost(p.ts, cost);
@@ -3467,19 +3326,21 @@
                 }
             }
             if (!measured && p.tries < CFG.resolveMaxTries) {
-                setJSON(STORAGE_KEY_PENDING_QUEUE, getPendingQueue());
                 setTimeout(() => resolveOnePending(), 4000);
                 return;
             }
             popPending(p.ts);
             updateUI(true);
             updateConsumptionStats();
-            if (measured) { fetchQuotaFromAPI(true); scheduleAutoModelRefresh('coût mesuré'); }
+            if (measured) scheduleAutoModelRefresh('coût mesuré');
             if (getPendingQueue().length) setTimeout(() => resolveOnePending(), 800);
         }).catch(() => { clearTimeout(guard); _resolving = false; setTimeout(() => resolveOnePending(), 6000); });
     }
 
     let _autoModelTimer = null;
+    function modelsNeedRefresh() {
+        return modelStale() || Date.now() - (readModelEnvelope().ts || 0) >= CFG.modelAutoStaleMs;
+    }
     function scheduleAutoModelRefresh(why) {
         if (!modelAutoEnabled()) return;
         if (inHarvestPopup() || _popupHarvest || _harvestInFlight) return;
@@ -3487,12 +3348,12 @@
         const env = readModelEnvelope();
         if (!Object.keys(env.models).length) return;
 
-        if (!modelStale() && Date.now() - (env.ts || 0) < CFG.modelAutoStaleMs) return;
+        if (!modelsNeedRefresh()) return;
         if (Date.now() - _lastPopupHarvestTs < CFG.modelAutoMinGapMs) return;
         if (_autoModelTimer) clearTimeout(_autoModelTimer);
         _autoModelTimer = setTimeout(() => {
             _autoModelTimer = null;
-            if (modelStale()) {
+            if (modelsNeedRefresh()) {
                 console.log('[MammouthWidget] quotas par modèle : mise à jour automatique (' + why + ')');
                 harvestViaPopupWindow('auto');
             }
@@ -3582,30 +3443,35 @@
         setTimeout(() => { try { onMessageSent(); } catch (e) {} }, 150);
     }, true);
 
-    // Intercepteur réseau
-    window.fetch = function (...args) {
-        const p = _origFetch.apply(window, args);
+    // Intercepteur réseau. Mammouth génère via /api/generate (les anciens /api/message/send et /api/chat/send restent reconnus).
+    const GENERATION_URL = /\/api\/(message|chat)\/send|\/api\/generate(\?|$)/i;
+    PAGE.fetch = function (...args) {
+        const p = _origFetch.apply(PAGE, args);
         let url = '';
         try {
             const a = args[0];
             url = typeof a === 'string' ? a : (a && a.url) ? a.url : String(a);
         } catch {}
-        if (/\/api\/message\/send/i.test(url) || /\/api\/chat\/send/i.test(url)) {
-            p.then(() => { try { onGenerationDone(); } catch (e) {} }).catch(() => {});
+        if (GENERATION_URL.test(url)) {
+            // La réponse arrive en streaming : on lit une copie jusqu'au bout, sinon la mesure partirait dès les en-têtes
+            p.then((res) => res.clone().text())
+                .then(() => { try { onGenerationDone(); } catch (e) {} })
+                .catch(() => {});
         }
         return p;
     };
 
-    const _origOpen = XMLHttpRequest.prototype.open;
-    XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+    const XHR = PAGE.XMLHttpRequest.prototype;
+    const _origOpen = XHR.open;
+    XHR.open = function (method, url, ...rest) {
         this.__mwUrl = String(url || '');
         return _origOpen.call(this, method, url, ...rest);
     };
-    const _origSend = XMLHttpRequest.prototype.send;
-    XMLHttpRequest.prototype.send = function (...args) {
+    const _origSend = XHR.send;
+    XHR.send = function (...args) {
         try {
             const u = this.__mwUrl || '';
-            if (/\/api\/message\/send/i.test(u) || /\/api\/chat\/send/i.test(u)) {
+            if (GENERATION_URL.test(u)) {
                 this.addEventListener('load', () => { try { onGenerationDone(); } catch (e) {} });
             }
         } catch (e) {}
@@ -3861,16 +3727,9 @@
             const chk = g.precise != null ? g.precise : g.round;
             if (poolReadingImplausible(chk)) {
                 logImplausiblePool(g.round);
-                localStorage.setItem(STORAGE_KEY_DOM_PERCENT, String(g.round));
-                localStorage.setItem(STORAGE_KEY_DOM_PCT_PRECISE, String(g.precise));
-                localStorage.setItem(STORAGE_KEY_DOM_PERCENT_TS, String(Date.now()));
                 return g.round;
             }
-            localStorage.setItem(STORAGE_KEY_DOM_PERCENT, String(g.round));
-            localStorage.setItem(STORAGE_KEY_DOM_PCT_PRECISE, String(g.precise));
-            localStorage.setItem(STORAGE_KEY_DOM_PERCENT_TS, String(Date.now()));
-
-            if (POOL.totalCents == null) CALIB.request('pool inconnu');
+            if (POOL.totalCents === null) CALIB.request('pool inconnu');
         }
         const models = [];
         const btns = g.bar.querySelectorAll('button[aria-label]');
@@ -3929,7 +3788,7 @@
             if (pct !== null) {
                 console.log('[MammouthWidget] Quota bar found on settings page:', pct + '%');
                 _settingsScan = null;
-                setTimeout(() => { harvestModelQuotasViaDom(); fetchQuotaFromAPI(true); }, 400);
+                setTimeout(() => { harvestModelQuotasViaDom(); refreshUsageIfStale(30 * 1000); }, 400);
                 return;
             }
             autoClickQuotaButton();
@@ -3999,19 +3858,12 @@
         if (btn) btn.innerText = notificationsEnabled() ? 'Activées' : 'Désactivées';
     }
 
-    function syncMiniModeButton() {
-        const mode = getMiniMode();
-        const labels = { used: 'Quota consommé', remaining: 'Quota restant', time: 'Temps restant' };
-        const btn = document.getElementById('mw-btn-mini-mode');
-        if (btn) btn.innerText = labels[mode] || 'Temps restant';
+    function syncModeButton(id, mode) {
+        const btn = document.getElementById(id);
+        if (btn) btn.innerText = DISPLAY_MODE_LABELS[mode];
     }
-
-    function syncCircleModeButton() {
-        const mode = getCircleMode();
-        const labels = { used: 'Quota consommé', remaining: 'Quota restant', time: 'Temps restant' };
-        const btn = document.getElementById('mw-btn-circle-mode');
-        if (btn) btn.innerText = labels[mode] || 'Temps restant';
-    }
+    function syncMiniModeButton() { syncModeButton('mw-btn-mini-mode', getMiniMode()); }
+    function syncCircleModeButton() { syncModeButton('mw-btn-circle-mode', getCircleMode()); }
 
     function updateReturnButton() {
         const returnURL = localStorage.getItem(STORAGE_KEY_RETURN_URL);
@@ -4029,10 +3881,8 @@
             startSettingsObserver();
             setTimeout(autoScanOnSettingsPage, 500);
             CALIB.request('navigation → Réglages');
-            setTimeout(() => fetchQuotaFromAPI(false), 3000);
         } else {
             stopSettingsObserver();
-            setTimeout(() => fetchQuotaFromAPI(false), 700);
         }
     }
 
@@ -4063,8 +3913,7 @@
         }
         checkTimerNotification();
 
-        if (officialModelSectionSeen()) { scanDomForPercent(); maybeHarvestModelsFromModal(); }
-        CALIB.tick();
+        if (officialModelSectionSeen()) maybeHarvestModelsFromModal();
         updateReturnButton();
         handleNavigationChange();
     }
@@ -4072,18 +3921,16 @@
     // Export et import
     const EXPORT_KEYS = [
         STORAGE_KEY_START, STORAGE_KEY_POS, STORAGE_KEY_MIN, STORAGE_KEY_QUOTA, STORAGE_KEY_MODELS,
-        STORAGE_KEY_API_TS, STORAGE_KEY_API_OK, STORAGE_KEY_API_ENABLED, STORAGE_KEY_DOM_PERCENT, STORAGE_KEY_DOM_PCT_PRECISE,
-        STORAGE_KEY_DOM_PERCENT_TS, STORAGE_KEY_LAST_AUTOCAL,
-        STORAGE_KEY_RAW_USED, STORAGE_KEY_QUOTA_TOTAL,
+        STORAGE_KEY_API_OK, STORAGE_KEY_API_ENABLED,
+        STORAGE_KEY_RAW_USED, STORAGE_KEY_RAW_USED_TS, STORAGE_KEY_QUOTA_TOTAL, STORAGE_KEY_USAGE_PLAN,
         STORAGE_KEY_LOGO_MODE,
         STORAGE_KEY_REQUESTS, STORAGE_KEY_SPEND_CENTS, STORAGE_KEY_THRESHOLD_CENTS,
         STORAGE_KEY_HISTORY, STORAGE_KEY_NOTIFY, STORAGE_KEY_NOTIFIED, STORAGE_KEY_MINI_MODE,
         STORAGE_KEY_CIRCLE_MODE, STORAGE_KEY_UI_MODE, STORAGE_KEY_DAILY_MODEL,
         STORAGE_KEY_MODEL_QUOTA, STORAGE_KEY_MODEL_MISSES, STORAGE_KEY_SCHEMA,
-        STORAGE_KEY_LEDGER_CLEARED, STORAGE_KEY_CALIB_STATE, STORAGE_KEY_PLAN_REFUSED, STORAGE_KEY_MODEL_AUTO,
-        STORAGE_KEY_HARVEST_JOURNAL, STORAGE_KEY_RAW_USED_CACHE, STORAGE_KEY_RAW_USED_CACHE_TS,
-        STORAGE_KEY_SPEND_TS, STORAGE_KEY_LAST_CALIBRATION, STORAGE_KEY_POOL_GUARD,
-        STORAGE_KEY_POOL_GUARD_UNTIL, STORAGE_KEY_POOL_SOURCE, 'mammouth_consumption_collapsed'
+        STORAGE_KEY_LEDGER_CLEARED, STORAGE_KEY_CALIB_STATE, STORAGE_KEY_MODEL_AUTO,
+        STORAGE_KEY_HARVEST_JOURNAL, STORAGE_KEY_SPEND_TS, STORAGE_KEY_POOL_GUARD,
+        STORAGE_KEY_POOL_GUARD_UNTIL, 'mammouth_consumption_collapsed'
     ];
     const LEGACY_MODEL_KEYS = [STORAGE_KEY_MODEL_PCT, STORAGE_KEY_MODEL_PCT_SEEN, STORAGE_KEY_MODEL_PCT_TS, STORAGE_KEY_DAILY_BYMODEL];
 
@@ -4120,18 +3967,16 @@
         updateConsumptionStats();
     };
 
-    quotaStatusEl.onclick = () => {
-        const domPct = scanDomForPercent();
-        if (domPct !== null) localStorage.setItem(STORAGE_KEY_DOM_PERCENT, String(domPct));
-        CALIB.request('clic Rafraîchir');
-        fetchQuotaFromAPI(false);
-        readCurrentUsage().then(c => {
-            if (c !== null) {
-                localStorage.setItem(STORAGE_KEY_SPEND_CENTS, String(c));
-                updateConsumptionStats();
-            }
-        });
-    };
+    function manualRefresh(reason, withModels) {
+        CALIB.request(reason);
+        if (withModels) {
+            if (window.location.pathname.includes('/app/account/settings')) harvestModelQuotasViaDom();
+            else harvestViaPopupWindow('auto');
+        }
+        readCurrentUsage(true);
+        fetchUsedModels(true);
+    }
+    quotaStatusEl.onclick = () => manualRefresh('clic Rafraîchir', false);
 
     document.getElementById('mw-btn-reset-pos').onclick = e => {
         e.stopPropagation();
@@ -4147,7 +3992,7 @@
         e.stopPropagation();
         setApiEnabled(!apiEnabled());
         syncApiToggle();
-        if (apiEnabled()) fetchQuotaFromAPI(false);
+        if (apiEnabled()) readCurrentUsage(true);
     };
     syncApiToggle();
 
@@ -4251,13 +4096,7 @@
     syncLogoToggle();
     document.getElementById('mw-pop-refresh').onclick = (e) => {
         e.stopPropagation();
-        const domPct = scanDomForPercent();
-        if (domPct !== null) localStorage.setItem(STORAGE_KEY_DOM_PERCENT, String(domPct));
-        CALIB.request('bouton Rafraîchir');
-        if (window.location.pathname.includes('/app/account/settings')) harvestModelQuotasViaDom();
-        else backgroundHarvestIfNeeded(true);
-        fetchQuotaFromAPI(false);
-        readCurrentUsage().then(c => { if (c !== null) { localStorage.setItem(STORAGE_KEY_SPEND_CENTS, String(c)); updateConsumptionStats(); } });
+        manualRefresh('bouton Rafraîchir', true);
     };
 
     function fetchModelsBtnClick(e) {
@@ -4267,7 +4106,7 @@
         const attemptOpen = () => {
             if (_popupHarvest) return;
             if (harvestViaPopupWindow('manual')) return;
-            if (tries < 8 && (_bgHarvestInFlight || _harvestInFlight)) { tries++; setTimeout(attemptOpen, 900); return; }
+            if (tries < 8 && _harvestInFlight) { tries++; setTimeout(attemptOpen, 900); return; }
             console.log('[MammouthWidget] ouverture impossible pour l\'instant — Réglages → Quota fonctionne aussi (lecture automatique)');
         };
         attemptOpen();
@@ -4358,7 +4197,7 @@
         [STORAGE_KEY_QUOTA_TOTAL]: (v) => { const n = numberOrNull(v); return n != null && n > 0 && n < 1000000 ? n : null; },
         [STORAGE_KEY_QUOTA]: (v) => { const n = numberOrNull(v); return n != null && n >= 0 && n <= 100 ? n : null; },
         [STORAGE_KEY_RAW_USED]: (v) => { const n = numberOrNull(v); return n != null && n >= 0 ? n : null; },
-        [STORAGE_KEY_RAW_USED_CACHE]: (v) => { const n = numberOrNull(v); return n != null && n >= 0 ? n : null; },
+        [STORAGE_KEY_USAGE_PLAN]: (v) => normalizePlan(v),
         [STORAGE_KEY_SPEND_CENTS]: (v) => { const n = numberOrNull(v); return n != null && n >= 0 ? n : null; },
         [STORAGE_KEY_THRESHOLD_CENTS]: (v) => { const n = numberOrNull(v); return n != null && n >= 0 && n < 100000 ? n : null; },
         [STORAGE_KEY_MINI_MODE]: (v) => (['used', 'remaining', 'time'].includes(v) ? v : null),
@@ -4423,9 +4262,9 @@
         }
     };
 
-    const STORAGE_NO_REDRAW = new Set([STORAGE_KEY_HARVEST_JOURNAL, STORAGE_KEY_SOURCE_LOG,
-        STORAGE_KEY_POOL_GUARD, STORAGE_KEY_POOL_GUARD_UNTIL, STORAGE_KEY_API_TS,
-        STORAGE_KEY_RAW_USED_CACHE, STORAGE_KEY_RAW_USED_CACHE_TS, STORAGE_KEY_SPEND_TS]);
+    const STORAGE_NO_REDRAW = new Set([STORAGE_KEY_HARVEST_JOURNAL,
+        STORAGE_KEY_POOL_GUARD, STORAGE_KEY_POOL_GUARD_UNTIL,
+        STORAGE_KEY_RAW_USED_TS, STORAGE_KEY_SPEND_TS]);
     window.addEventListener('storage', (event) => {
         if (event.key === STORAGE_KEY_MODEL_QUOTA && event.newValue !== event.oldValue) {
             try {
@@ -4455,8 +4294,7 @@
             updateUI();
             updateConsumptionStats();
             checkTimerNotification();
-            const lastSync = Number(localStorage.getItem(STORAGE_KEY_API_TS) || 0);
-            if (Date.now() - lastSync >= API_INTERVAL_MS) fetchQuotaFromAPI(false);
+            refreshUsageIfStale(CFG.poolPollMs);
         }
     });
 
@@ -4473,13 +4311,30 @@
     updateSyncIndicator();
     scheduleAutoModelRefresh('démarrage');
 
-    // Migration v14 vers v15
+    // Migrations
     function migrateSchema() {
         const cur = numberOrNull(localStorage.getItem(STORAGE_KEY_SCHEMA)) || 0;
         if (cur >= SCHEMA_VERSION) return false;
         const report = [];
+        if (cur < 2) migrateFromV14(report);
+        if (cur < 3) migrateFromV2(report);
+        for (const k of OBSOLETE_STORAGE_KEYS) localStorage.removeItem(k);
+        localStorage.setItem(STORAGE_KEY_SCHEMA, String(SCHEMA_VERSION));
+        console.log('[MammouthWidget] migration du stockage v' + cur + ' → v' + SCHEMA_VERSION + ' :', report.length ? report.join(' · ') : 'rien à migrer');
+        return true;
+    }
+    function migrateFromV2(report) {
+        const source = String(localStorage.getItem('mammouth_pool_source') || '');
+        if (source.startsWith('plan:') && localStorage.getItem(STORAGE_KEY_QUOTA_TOTAL) !== null) {
+            localStorage.removeItem(STORAGE_KEY_QUOTA_TOTAL);
+            localStorage.removeItem(STORAGE_KEY_QUOTA);
+            report.push('total issu d\'un plafond codé en dur supprimé (recalcul depuis la jauge)');
+        }
+        const legacyCache = numberOrNull(localStorage.getItem('mammouth_raw_used_cache'));
+        if (POOL.usedCents === null && legacyCache !== null) localStorage.setItem(STORAGE_KEY_RAW_USED, String(legacyCache));
+    }
+    function migrateFromV14(report) {
         const legacy = readJSON(STORAGE_KEY_MODEL_PCT, {});
-        const seen = readJSON(STORAGE_KEY_MODEL_PCT_SEEN, {});
         const legacyNames = Object.keys(legacy).filter(k => isDisplayableModelKey(k) && pctOf(legacy[k]) !== null);
         if (legacyNames.length && !Object.keys(readModelEnvelope().models).length) {
             const flat = {};
@@ -4506,38 +4361,20 @@
             localStorage.removeItem(STORAGE_KEY_QUOTA_TOTAL);
             report.push('total du pool remis à zéro (recalibration propre)');
         }
-        localStorage.removeItem(STORAGE_KEY_CALIBRATE_PENDING);
-        localStorage.removeItem(STORAGE_KEY_LAST_AUTOCAL);
-
         for (const k of LEGACY_MODEL_KEYS) localStorage.removeItem(k);
-        localStorage.setItem(STORAGE_KEY_SCHEMA, String(SCHEMA_VERSION));
-        console.log('[MammouthWidget] migration v14 → v15 :', report.length ? report.join(' · ') : 'rien à migrer');
-        return true;
     }
     migrateSchema();
 
     const PASSIVE = inHarvestPopup();
 
-    if (!PASSIVE) readCurrentUsage().then(c => {
-        if (c !== null) {
-            localStorage.setItem(STORAGE_KEY_SPEND_CENTS, String(c));
-            console.log('[MammouthWidget] Dépense site courante =', fmtCentsFr(c));
-            updateConsumptionStats();
-        }
-        if (POOL.totalCents == null) CALIB.request('démarrage');
-    });
+    if (!PASSIVE) readCurrentUsage();
 
     if (!PASSIVE) setTimeout(() => {
-        const isSettingsPage = window.location.pathname.includes('/app/account/settings');
-        if (!isSettingsPage) {
-            const d = scanDomForPercent();
-            if (d !== null) localStorage.setItem(STORAGE_KEY_DOM_PERCENT, String(d));
-            fetchQuotaFromAPI(true);
-            setTimeout(() => backgroundHarvestIfNeeded(), 6000);
+        if (!window.location.pathname.includes('/app/account/settings')) {
+            fetchUsedModels();
         } else {
             CALIB.request('page Réglages');
             autoScanOnSettingsPage();
-            setTimeout(() => fetchQuotaFromAPI(true), 2500);
         }
     }, 2500);
 
@@ -4546,16 +4383,9 @@
     window.__mwTimers.push(setInterval(() => updateUI(false), CFG.lightTickMs));
     if (!PASSIVE) {
         window.__mwTimers.push(setInterval(() => {
-            if (apiEnabled()) {
-                fetchQuotaFromAPI(true);
-                if (window.location.pathname.includes('/app/account/settings')) harvestModelQuotasViaDom();
-                else backgroundHarvestIfNeeded();
-            }
-        }, API_INTERVAL_MS));
-        window.__mwTimers.push(setInterval(() => {
             if (document.hidden) return;
             if (window.location.pathname.includes('/app/account/settings')) harvestModelQuotasViaDom();
-            else backgroundHarvestIfNeeded();
+            else scheduleAutoModelRefresh('périodique');
         }, 3 * 60 * 1000));
         window.__mwTimers.push(setInterval(() => {
             if (document.hidden) extensionTick();
@@ -4563,9 +4393,11 @@
         }, 3000));
 
         window.__mwTimers.push(setInterval(() => {
-            if (document.hidden || !apiEnabled() || _popupHarvest) return;
+            if (!apiEnabled() || _popupHarvest) return;
+            const req = refreshUsageIfStale(CFG.poolPollMs * 0.9);
+            if (!req) return;
             POOL.setSyncing(true);
-            readCurrentUsage().then(c => { POOL.setSyncing(false); if (c !== null) updateUI(true); });
+            req.then(() => POOL.setSyncing(false));
         }, CFG.poolPollMs));
     }
     window.__mwTimers.push(setInterval(updateConsumptionStats, 15000));
@@ -4640,26 +4472,25 @@
         t('score "gpt-4o" soi-même = 100', () => eq(scoreModelName('gpt-4o', 'GPT 4O'), 100));
         t('score sans rapport = 0', () => eq(scoreModelName('claude', 'GPT 5'), 0));
 
-        t('parse: byBrand en centimes accepté', () => eq(
-            parseQuotaResponse({ byBrand: [{ brand: 'claude', value: 194.18 }, { brand: 'grok', value: 12.5 }] }).rawUsedSum, 206.68));
-        t('parse: byBrand RATIO rejeté', () => eq(
-            parseQuotaResponse({ byBrand: [{ brand: 'claude', value: 0.43 }] }).rawUsedSum, 'null'));
-        t('parse: percent ratio 0.43 → 43', () => eq(parseQuotaResponse({ percent: 0.43 }).percent, 43));
-        t('parse: usedModels NON tronqué', () => eq(
-            (parseQuotaResponse({ usedModels: ['a1', 'a2', 'a3', 'a4', 'a5'] }).modelsList || []).length, 5));
-        t('parse: réponse nulle → ok:false', () => eq(parseQuotaResponse(null).ok, false));
+        t('parse: usedModels NON tronqué', () => eq((parseUsedModels({ usedModels: ['a1', 'a2', 'a3', 'a4', 'a5'] }) || []).length, 5));
+        t('parse: byBrand ignoré (ratio, pas de total)', () => eq((parseUsedModels({ byBrand: [{ brand: 'claude', value: 0.43 }] }) || []).length, 0));
+        t('parse: réponse nulle → null', () => eq(parseUsedModels(null), 'null'));
 
-        t('pool: pct = used/total', () => eq(POOL.computePct(225, 450), 50));
+        t('pool: pct = used/total', () => eq(POOL.computePct(68.4, 136.8), 50));
         t('pool: total 0 → null', () => eq(POOL.computePct(10, 0), 'null'));
-        t('pool: >100 plafonné à 100', () => eq(POOL.computePct(900, 450), 100));
-        t('pool: used 0 → 0 (pas « — »)', () => eq(POOL.computePct(0, 450), 0));
+        t('pool: >100 plafonné à 100', () => eq(POOL.computePct(300, 136.8), 100));
+        t('pool: used 0 → 0 (pas « — »)', () => eq(POOL.computePct(0, 136.8), 0));
+
+        t('jauge: 0,2 % précise refusée (trop basse)', () => eq(gaugeReadingUsable(0.2, false), false));
+        t('jauge: 20,15 % précise acceptée', () => eq(gaugeReadingUsable(20.15, false), true));
+        t('jauge: 5 % arrondie refusée (± 10 %)', () => eq(gaugeReadingUsable(5, true), false));
+        t('jauge: erreur relative décroît avec le %', () => eq(gaugeRelError(20, false) < gaugeRelError(2, false), true));
 
         t('BUG CENTRAL: anneau 2 (temps) ≠ anneau 1 (spend) quand spend=0', () => {
             const now = Date.now();
-            const reqs = [{ ts: now - 90 * 60 * 1000, cents: 0, measured: true }];
-            const elapsed = Math.round(((WINDOW_MS - (now - 90 * 60 * 1000 + WINDOW_MS - now)) / WINDOW_MS) * 100);
-            const poolPct = POOL.computePct(0, 450);
-            return eq(poolPct === elapsed, false, 'anneau1=' + poolPct + ' anneau2=' + elapsed + ' reqs=' + JSON.stringify(reqs));
+            const elapsed = Math.round(((now - (now - 90 * 60 * 1000)) / WINDOW_MS) * 100);
+            const poolPct = POOL.computePct(0, 136.8);
+            return eq(poolPct === elapsed, false, 'anneau1=' + poolPct + ' anneau2=' + elapsed);
         });
         t('BUG CENTRAL: simulateur exclut le sandbox', () => {
             const now = Date.now();
@@ -4682,7 +4513,8 @@
         const rej = (v, k) => validateImport(v).rejected.some(r => r === k || r.startsWith(k + '='));
         t('import: total aberrant rejeté', () => eq(rej({ mammouth_quota_total: 'abc' }, 'mammouth_quota_total'), true));
         t('import: total plausible accepté', () => eq(
-            validateImport({ mammouth_quota_total: '450' }).out['mammouth_quota_total'], '450'));
+            validateImport({ mammouth_quota_total: '136.77' }).out['mammouth_quota_total'], '136.77'));
+        t('import: plan normalisé', () => eq(validateImport({ mammouth_usage_plan: 'Starter' }).out['mammouth_usage_plan'], 'starter'));
         t('import: ui_mode invalide rejeté', () => eq(rej({ mammouth_ui_mode: 'pirate' }, 'mammouth_ui_mode'), true));
         t('import: ui_mode valide accepté', () => eq(
             validateImport({ mammouth_ui_mode: 'sidebar' }).out['mammouth_ui_mode'], 'sidebar'));
@@ -4722,28 +4554,26 @@
     window.__mwDebug = {
         classifyQuotaBars, readPoolGauge, scanModelSections, findModelNameForBar,
         readSubscriptionQuotaSection,
-        allGaugePreciseWidths, detectBrandFilterActive, scanDomForPercent,
+        allGaugePreciseWidths, detectBrandFilterActive,
         CALIB, POOL, buildRings, coverage: computeCoverage, isJunkModelKey, isPureBrandKey,
         storeModelPct, normalizeModelMap, displayableModelNames, modelPctMap, modelNames,
         readModelEnvelope, modelStale, modelAgeLabel, scoreModelName, resolveDailyPct,
         officialModelSectionSeen, maybeHarvestModelsFromModal,
         poolGuardActive, expectedPoolPct, poolReadingImplausible, notePoolActivity,
-        readQuotaFromDOM, fetchQuotaFromAPI, migrateSchema,
+        readQuotaFromDOM, readCurrentUsage, applyCurrentUsage, fetchUsedModels, migrateSchema,
         renderModelBlocks, brandLogoSvg, syncLogoToggle, setLogoMode, getLogoMode,
         updateSidebar, renderRing3Logo, updateUI, updateModelsSubtitle, updateConsumptionStats, drawHistory,
         simProjection, updateSimulator, fmtPct, fmtCentsFr,
         toPercent, toPercentStrict, fmtDurMin, fmtHrMin, formatResetIn,
         computeCoverage, coverageLabel, authoritativeWindowSpend, pruneRequests,
-        parseQuotaResponse, validateImport, IMPORT_RULES, CFG,
+        parseUsedModels, gaugeReadingUsable, gaugeRelError, validateImport, IMPORT_RULES, CFG,
         harvestDom: () => harvestModelQuotasViaDom(),
         harvestJournal: () => readJSON(STORAGE_KEY_HARVEST_JOURNAL, []),
-        sourceLog: () => readJSON(STORAGE_KEY_SOURCE_LOG, null),
-        extensionTick, healTotalFromPlan, refusePlanPoolIfDivergent,
-        planPoolCents: PLAN_POOL_CENTS,
+        extensionTick,
         harvestViaPopupWindow, popupHarvestTick, finishPopupHarvest, restoreGlobalFilter,
         closeTrackedPopupWindows, trackedPopups: () => _popupWindows.size,
         findQuotaTriggerCandidates, assistPopupQuotaClick, autoClickQuotaButton,
-        noteUserGesture, inHarvestPopup, backgroundHarvestIfNeeded,
+        noteUserGesture, inHarvestPopup,
         pendingQueue: getPendingQueue, resolveOnePending,
         diagnoseQuotaDOM, brandFilterChips, clearPopupFilter, popupBanner, readPoolGaugeIn, gentleScrollPopup,
         applyPopupRect, popupTargetRect,
@@ -4806,6 +4636,6 @@
 
     window.__mwTest = buildTestSuite();
 
-    console.log('[MammouthWidget] Quota Tracker v15.21 chargé');
+    console.log('[MammouthWidget] Quota Tracker v15.24 chargé');
     console.log('[MammouthWidget] diagnostic : __mwDebug.buildRings() · tests : __mwTest.run()');
 })();
